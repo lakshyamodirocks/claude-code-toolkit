@@ -1,0 +1,90 @@
+{
+  "_comment": "Example ralph-loop task configurations. Copy and adapt for your overnight builds.",
+
+  "tasks": [
+
+    {
+      "name": "build-website",
+      "_comment": "Runs an agent/script to build a single-file HTML site, loops until the output file is non-blank.",
+      "env": {
+        "TASK_NAME": "build-website",
+        "TASK_CMD": "claude -p 'Build a single-file HTML landing page for a small business. Write it to /tmp/site.html. Return only the file path when done.' --output-format text",
+        "VERIFY_CMD": "python3 ./verify.py html_non_blank /tmp/site.html",
+        "MAX_ITERS": "5",
+        "SLEEP": "10",
+        "LOG_DIR": "/tmp/ralph-logs/build-website"
+      },
+      "how_to_run": "env $(jq -r '.tasks[0].env | to_entries[] | \"\\(.key)=\\(.value)\"' tasks.json | xargs) bash ralph.sh"
+    },
+
+    {
+      "name": "run-tests",
+      "_comment": "Loops until pytest passes. Agent writes code; loop retries until tests green.",
+      "env": {
+        "TASK_NAME": "run-tests",
+        "TASK_CMD": "python3 my_agent.py --fix-failing-tests ./tests/",
+        "VERIFY_CMD": "python3 ./verify.py tests_pass ./tests/",
+        "MAX_ITERS": "8",
+        "SLEEP": "5",
+        "LOG_DIR": "/tmp/ralph-logs/run-tests"
+      },
+      "how_to_run": "See README for export-based invocation"
+    },
+
+    {
+      "name": "generate-json-report",
+      "_comment": "Agent writes a JSON report; loop exits only when valid JSON is on disk.",
+      "env": {
+        "TASK_NAME": "generate-json-report",
+        "TASK_CMD": "python3 report_agent.py --out /tmp/report.json",
+        "VERIFY_CMD": "python3 ./verify.py json_valid /tmp/report.json",
+        "MAX_ITERS": "3",
+        "SLEEP": "2",
+        "LOG_DIR": "/tmp/ralph-logs/json-report"
+      },
+      "how_to_run": "See README"
+    },
+
+    {
+      "name": "serve-and-check",
+      "_comment": "Spin up a local server, loop until it responds HTTP 200.",
+      "env": {
+        "TASK_NAME": "serve-and-check",
+        "TASK_CMD": "python3 -m http.server 9123 --directory /tmp/site/ &",
+        "VERIFY_CMD": "python3 ./verify.py http_200 http://localhost:9123/",
+        "MAX_ITERS": "5",
+        "SLEEP": "3",
+        "LOG_DIR": "/tmp/ralph-logs/serve-check"
+      },
+      "how_to_run": "See README"
+    },
+
+    {
+      "name": "visual-polish-loop",
+      "_comment": "Combine ralph.sh + visual_verify_loop.py for overnight UI polish. The verify gate checks SSIM diff < threshold.",
+      "env": {
+        "TASK_NAME": "visual-polish",
+        "TASK_CMD": "claude -p 'The HTML at /tmp/site.html has UI issues identified in /tmp/ralph-logs/visual/last_diff.json. Fix them and write back to /tmp/site.html.' --output-format text",
+        "VERIFY_CMD": "python3 ./visual_verify_loop.py /tmp/site.html --baseline /tmp/site_baseline.png --threshold 0.92 --check-only",
+        "MAX_ITERS": "6",
+        "SLEEP": "15",
+        "LOG_DIR": "/tmp/ralph-logs/visual"
+      },
+      "how_to_run": "See README — requires playwright + scikit-image"
+    }
+
+  ],
+
+  "quick_reference": {
+    "all_verify_gates": [
+      "file_exists <path>",
+      "html_non_blank <path>",
+      "json_valid <path>",
+      "tests_pass <test_dir_or_file>",
+      "py_compile_clean <path.py>",
+      "http_200 <url>",
+      "all_of gate1:arg gate2:arg ...",
+      "any_of gate1:arg gate2:arg ..."
+    ]
+  }
+}

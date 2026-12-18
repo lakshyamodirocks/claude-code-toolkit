@@ -1,0 +1,151 @@
+RALPH-VERIFY — Autonomous build loop + UI polish gate
+======================================================
+
+Two things this kit fixes:
+  1. Context-rot / crash from one long agent session  ->  ralph.sh
+  2. Dull / blank / JS-broken deliveries             ->  visual_verify_loop.py
+
+
+WHY "RALPH LOOP"
+----------------
+The core insight: the exit-condition lives OUTSIDE the agent session.
+Instead of one long agent session that grows until it crashes (context-rot),
+you run a tight shell loop. Each iteration spawns a FRESH agent with a clean
+context. The loop ends only when a machine-verifiable gate returns 0.
+
+  Agent crashes / hallucinates? The loop retries with a fresh spawn.
+  Context fills up?             The loop retries with a fresh spawn.
+  No "session memory" required: progress is on DISK (files, test results, HTTP).
+
+This is the reliable path for overnight/unattended builds.
+
+
+FILES
+-----
+ralph.sh               — The external loop (bash). Configure via env vars.
+verify.py              — Machine-verifiable gates library + CLI.
+visual_verify_loop.py  — Headless browser + SSIM diff gate (the "no dull UIs" check).
+tasks.json             — Example task configs (reference only — edit to taste).
+README                 — This file.
+
+
+DEPS
+----
+Core (no extra deps):
+  bash, python3
+
+For visual_verify_loop.py:
+  pip install playwright scikit-image numpy pillow
+  python3 -m playwright install chromium
+
+Perceptual diff uses:  scikit-image (SSIM via skimage.metrics.structural_similarity)
+Why SSIM over pHash:   SSIM gives a continuous score (0-1) AND a pixel-diff map
+                       with bounding boxes. pHash gives a single hash — good for
+                       "is this the same image" but not "where did it change".
+                       SSIM = better for "UI polish converging toward a target".
+
+
+QUICKSTART — overnight build loop
+----------------------------------
+
+Step 1: Set your task command.
+  Your TASK_CMD should be whatever runs your agent/script.
+  Example for claude CLI:
+    TASK_CMD='claude -p "Build a single-file HTML site. Write to /tmp/site.html." --output-format text'
+
+Step 2: Set your verify gate.
+  # Verify the output HTML exists and is non-blank:
+    VERIFY_CMD='python3 ./verify.py html_non_blank /tmp/site.html'
+
+  # Or verify tests pass:
+    VERIFY_CMD='python3 ./verify.py tests_pass ./tests/'
+
+  # Or verify the server responds:
+    VERIFY_CMD='python3 ./verify.py http_200 http://localhost:9000/'
+
+Step 3: Run overnight (in tmux/screen so it survives terminal close):
+    tmux new -s overnight
+    cd /path/to/ralph-verify/
+    TASK_NAME=my-build \
+    TASK_CMD='...' \
+    VERIFY_CMD='...' \
+    MAX_ITERS=10 \
+    SLEEP=30 \
+    LOG_DIR=/tmp/ralph-logs/my-build \
+    bash ralph.sh
+
+
+VERIFY GATES (CLI reference)
+------------------------------
+python3 verify.py file_exists /tmp/output.html
+python3 verify.py html_non_blank /tmp/output.html
+python3 verify.py json_valid /tmp/report.json
+python3 verify.py tests_pass ./tests/
+python3 verify.py py_compile_clean ./mymodule.py
+python3 verify.py http_200 http://localhost:8080/
+
+# Composite:
+python3 verify.py all_of file_exists:/tmp/a.html json_valid:/tmp/b.json
+python3 verify.py any_of http_200:http://localhost:8080 file_exists:/tmp/fallback.html
+
+Exit 0 = PASS (loop should stop). Exit 1 = FAIL (loop should retry).
+
+
+VISUAL VERIFY (UI polish gate)
+-------------------------------
+
+# Full run — screenshots desktop + mobile, saves to ./ralph-screens/:
+python3 visual_verify_loop.py /tmp/site.html
+
+# First run: saves baseline screenshot. Re-run with --baseline to diff:
+python3 visual_verify_loop.py /tmp/site.html
+# -> tells you: "Re-run with --baseline ./ralph-screens/screen_desktop.png"
+
+python3 visual_verify_loop.py /tmp/site.html \
+  --baseline ./ralph-screens/screen_desktop.png \
+  --threshold 0.92
+
+# Use as ralph.sh VERIFY_CMD (check-only mode, exits 0/1):
+python3 visual_verify_loop.py /tmp/site.html \
+  --baseline /tmp/baseline.png \
+  --threshold 0.92 \
+  --check-only
+
+WHAT IT DETECTS:
+  - Blank page (white/black >98% of pixels, or near-uniform std dev)
+  - JS console errors (Playwright intercepts window.console.error)
+  - Mobile viewport breakage (separate mobile screenshot + same checks)
+  - Visual regression vs baseline (SSIM score < threshold)
+  - Mismatch bounding boxes (where did it change — saved in last_diff.json)
+
+LLM-FIX STUB:
+  visual_verify_loop.py contains _llm_fix_stub() with a clear TODO interface.
+  When SSIM fails, it prints what it WOULD send to the LLM.
+  Replace the stub body with an actual anthropic.Anthropic() call (example in docstring).
+  That gives you: detect (algorithmic) -> interpret+fix (LLM) -> verify again (loop).
+
+
+COMBINED PATTERN — ralph.sh + visual_verify_loop.py
+-----------------------------------------------------
+This is the full overnight UI polish loop:
+
+  1. ralph.sh calls TASK_CMD (fresh claude agent: "fix UI issues in /tmp/site.html")
+  2. ralph.sh calls VERIFY_CMD (visual_verify_loop.py --check-only)
+  3. visual_verify_loop.py screenshots the new HTML, runs SSIM vs baseline
+  4. If SSIM >= threshold AND no blank AND no JS errors -> exit 0 -> ralph.sh stops
+  5. If not -> exit 1 -> ralph.sh sleeps, then spawns fresh agent again
+
+The feedback signal (last_diff.json + diff images) lives on disk so the
+next fresh agent can read it as context. No context-rot. No silent failures.
+
+
+LOGS
+----
+ralph.sh writes per-iteration logs to LOG_DIR (default: ./ralph-logs/).
+  - summary log:  {TASK_NAME}_{RUN_ID}_summary.log
+  - iter logs:    {TASK_NAME}_{RUN_ID}_iter1.log, iter2.log, ...
+
+visual_verify_loop.py writes to --out-dir (default: ./ralph-screens/):
+  - screen_desktop.png, screen_mobile.png
+  - screen_desktop_diff.png  (mismatch heatmap)
+  - last_diff.json           (full report — readable by next agent iteration)
